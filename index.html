@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>SNAPSHOT — camera laser tag</title>
+<meta name="description" content="Laser tag through your phone camera. Aim at your friend, pull the trigger, AI counts the hit.">
+<meta name="theme-color" content="#0c0d0f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="SNAPSHOT">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-512.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@300;400;500;600&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="gl"></canvas>
+<canvas id="fx"></canvas>
+
+<!-- ================= MENU ================= -->
+<section id="menu" class="screen on">
+  <div id="showcase" class="showcase" aria-hidden="true"></div>
+  <div class="menu-body">
+    <h1 class="logo">SNAP<span>SHOT</span></h1>
+    <p class="tag" data-i18n="tagline">Laser tag through your phone camera. Aim at a friend, pull the trigger: AI counts the hit.</p>
+    <div class="menu-actions">
+      <button id="btnCreate" class="btn primary" data-i18n="create">Create match</button>
+      <div class="join-row">
+        <input id="joinCode" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="CODE" aria-label="Room code">
+        <button id="btnJoin" class="btn" data-i18n="join">Join</button>
+      </div>
+      <button id="btnSolo" class="btn ghost" data-i18n="solo">Training (solo)</button>
+    </div>
+    <p id="loadState" class="small"></p>
+    <p class="small muted" data-i18n="safety">Play only with friends who agree to it, in a safe place. Never aim at strangers.</p>
+  </div>
+</section>
+
+<!-- ================= LOBBY ================= -->
+<section id="lobby" class="screen dim">
+  <div class="card">
+    <p class="label" data-i18n="roomCode">Room code</p>
+    <div id="roomCode" class="code">····</div>
+    <p id="lobbyMsg" class="lobby-msg" data-i18n="waiting">Waiting for opponent…</p>
+    <button id="btnInvite" class="btn" data-i18n="invite">Invite a friend</button>
+    <button id="btnStart" class="btn primary" disabled data-i18n="start">Start</button>
+    <button id="btnLeave" class="btn ghost" data-i18n="leave">Leave</button>
+  </div>
+</section>
+
+<!-- ================= HUD ================= -->
+<section id="hud" class="screen">
+  <div id="vignette"></div>
+  <div id="lowhp"></div>
+
+  <button id="btnMenu" class="ring-btn pause" aria-label="Menu"><i></i><i></i></button>
+
+  <div class="hp" aria-label="Health">
+    <div class="hp-track"><div id="hpFill" class="hp-fill"></div></div>
+    <span id="hpNum" class="hp-num">100</span>
+  </div>
+
+  <div class="top">
+    <div id="score" class="score"></div>
+    <div id="enemyBar" class="enemy-bar"><div id="enemyFill"></div></div>
+    <div id="hint" class="hint" data-i18n="keepInView">Keep the player in view</div>
+  </div>
+
+  <div class="ammo" id="ammoBox">
+    <div class="ammo-num"><span id="ammo">10</span><small>/<span id="ammoMax">10</span></small></div>
+    <div id="ammoTicks" class="ticks"></div>
+    <em id="reloadTxt" data-i18n="reloading">reloading</em>
+  </div>
+
+  <div id="cross" class="cross"><i></i><i></i><i></i><i></i><b></b></div>
+  <div id="hitmark" class="hitmark"><i></i><i></i><i></i><i></i></div>
+
+  <button id="fireL" class="ring-btn fire left" aria-label="Fire"><b></b></button>
+  <button id="fireR" class="ring-btn fire right" aria-label="Fire"><b></b></button>
+  <button id="btnReload" class="ring-btn reload" aria-label="Reload"><svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.6h-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+
+  <div id="center" class="center-msg"></div>
+  <div id="toast" class="toast"></div>
+</section>
+
+<!-- ================= PAUSE ================= -->
+<section id="pause" class="screen dim">
+  <div class="card">
+    <h2 data-i18n="paused">Paused</h2>
+    <button id="btnResume" class="btn primary" data-i18n="resume">Resume</button>
+    <button id="btnQuit" class="btn ghost" data-i18n="quit">Quit match</button>
+  </div>
+</section>
+
+<!-- ================= RESULT ================= -->
+<section id="result" class="screen dim">
+  <div class="card wide">
+    <h2 id="resTitle">Victory</h2>
+    <p id="resSub" class="lobby-msg"></p>
+    <p class="label" data-i18n="killshots">Your killshots — tap to share</p>
+    <div id="shots" class="shots"></div>
+    <div class="row">
+      <button id="btnAgain" class="btn primary" data-i18n="again">Rematch</button>
+      <button id="btnHome" class="btn ghost" data-i18n="home">Menu</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================= PHOTO VIEW ================= -->
+<section id="photo" class="screen dim">
+  <img id="photoImg" alt="Killshot">
+  <div class="row">
+    <button id="btnShare" class="btn primary" data-i18n="share">Share</button>
+    <a id="btnSave" class="btn" download="snapshot-killshot.jpg" data-i18n="save">Save</a>
+    <button id="btnClose" class="btn ghost" data-i18n="close">Close</button>
+  </div>
+</section>
+
+<div id="rotate" class="rotate"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span data-i18n="rotate">Turn your phone sideways</span></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
