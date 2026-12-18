@@ -43,7 +43,13 @@
       </div>
       <button id="btnSolo" class="btn ghost" data-i18n="solo">Training (solo)</button>
     </div>
+    <div class="opts">
+      <button class="chip opt" data-opt="sound"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path class="on-only" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span data-i18n="optSound">Sound</span></button>
+      <button class="chip opt" data-opt="vibe"><svg viewBox="0 0 24 24"><rect x="8" y="4" width="8" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path class="on-only" d="M4.5 9v6M19.5 9v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span data-i18n="optVibe">Vibration</span></button>
+      <button class="chip opt" data-opt="lefty"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="optLefty">Left-handed</span></button>
+    </div>
     <p id="loadState" class="small"></p>
+    <p id="iosHint" class="small muted" hidden></p>
     <p class="small muted" data-i18n="safety">Play only with friends who agree to it, in a safe place. Never aim at strangers.</p>
   </div>
 </section>
@@ -100,6 +106,11 @@
   <div class="card">
     <h2 data-i18n="paused">Paused</h2>
     <button id="btnResume" class="btn primary" data-i18n="resume">Resume</button>
+    <div class="opts">
+    <button class="chip opt" data-opt="sound"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path class="on-only" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span data-i18n="optSound">Sound</span></button>
+    <button class="chip opt" data-opt="vibe"><svg viewBox="0 0 24 24"><rect x="8" y="4" width="8" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path class="on-only" d="M4.5 9v6M19.5 9v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span data-i18n="optVibe">Vibration</span></button>
+    <button class="chip opt" data-opt="lefty"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="optLefty">Left-handed</span></button>
+  </div>
     <button id="btnQuit" class="btn ghost" data-i18n="quit">Quit match</button>
   </div>
 </section>
@@ -128,7 +139,7 @@
   </div>
 </section>
 
-<div id="rotate" class="rotate"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span data-i18n="rotate">Turn your phone sideways</span></div>
+<div id="rotate" class="rotate"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="18" cy="12" r=".9" fill="currentColor"/></svg><span data-i18n="rotate">Turn your phone sideways</span></div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
 <script type="module" src="js/main.js"></script>

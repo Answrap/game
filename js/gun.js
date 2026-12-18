@@ -1,39 +1,31 @@
 // First-person 3D pistol + gloved hand + sleeve, rendered over the camera feed.
-// Everything is built from code (no external model files), so it is ours to ship.
+// Pistol: Poly Haven "Service Pistol" by Mateusz Sadek (CC0). Hand, sleeve and effects are built in code.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 // ---------------------------------------------------------------- helpers
 // Gun space: x = right side of the gun, y = up, z = backwards (barrel points to -z).
-// Profiles are drawn as (u = forward, v = up) and extruded across x.
+// Points are written as (x, v = up, u = forward).
 const P = (x, v, u) => new THREE.Vector3(x, v, -u);
 
-function profile(pts, depth, bevel = 0.0015, holes = []) {
-  const s = new THREE.Shape(pts.map(([u, v]) => new THREE.Vector2(u, v)));
-  for (const h of holes) s.holes.push(new THREE.Path(h.map(([u, v]) => new THREE.Vector2(u, v))));
-  const core = depth - 2 * bevel;
-  const g = new THREE.ExtrudeGeometry(s, { depth: core, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 3, curveSegments: 10 });
-  g.translate(0, 0, -core / 2);
-  g.rotateY(Math.PI / 2);
-  g.computeVertexNormals();
-  return g;
-}
-function box(w, h, l, x, v, u, mat, r = 0) {
-  const g = r > 0 ? new RoundedBoxGeometry(w, h, l, 2, r) : new THREE.BoxGeometry(w, h, l);
-  const m = new THREE.Mesh(g, mat); m.position.copy(P(x, v, u)); return m;
-}
-function tube(points, radius, mat, caps = true) {
+// Tube whose radius goes from r0 at the start to r1 at the end (rounded caps), for fingers.
+function finger(points, r0, r1, mat) {
   const curve = new THREE.CatmullRomCurve3(points.map((p) => P(...p)), false, 'centripetal');
-  const grp = new THREE.Group();
-  grp.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, radius, 12, false), mat));
-  if (caps) {
-    for (const t of [0, 1]) {
-      const s = new THREE.Mesh(new THREE.SphereGeometry(radius, 14, 10), mat);
-      s.position.copy(curve.getPoint(t)); grp.add(s);
-    }
+  const tub = 20, rad = 14;
+  const geo = new THREE.TubeGeometry(curve, tub, 1, rad, false);
+  const pos = geo.attributes.position, c = new THREE.Vector3(), v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    const t = Math.floor(i / (rad + 1)) / tub;
+    curve.getPointAt(t, c); v.fromBufferAttribute(pos, i).sub(c);
+    // slightly flattened (wider than tall) with a faint knuckle bulge at 1/3 and 2/3
+    const r = (r0 + (r1 - r0) * t) * (1 + 0.06 * Math.exp(-((t - 0.36) ** 2) / 0.004) + 0.05 * Math.exp(-((t - 0.7) ** 2) / 0.004));
+    v.multiplyScalar(r); pos.setXYZ(i, c.x + v.x, c.y + v.y, c.z + v.z);
   }
-  return grp;
+  geo.computeVertexNormals();
+  const g = new THREE.Group(); g.add(new THREE.Mesh(geo, mat));
+  for (const [t, r] of [[0, r0], [1, r1]]) { const sp = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), mat); sp.position.copy(curve.getPointAt(t)); g.add(sp); }
+  return g;
 }
 function canvasTex(w, h, draw, color = true) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -94,7 +86,7 @@ export class ViewModel {
 
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x3a3530, 0.9);
     this.key = new THREE.DirectionalLight(0xffffff, 2.2); this.key.position.set(-0.6, 1.2, 0.6);
-    this.key.castShadow = true; this.key.shadow.mapSize.set(1024, 1024);
+    this.key.castShadow = true; this.key.shadow.mapSize.set(512, 512);
     Object.assign(this.key.shadow.camera, { left: -0.18, right: 0.18, top: 0.18, bottom: -0.18, near: 0.05, far: 2 });
     this.key.shadow.bias = -0.0004; this.key.shadow.normalBias = 0.0015;
     this.scene.add(this.key.target);
@@ -103,12 +95,16 @@ export class ViewModel {
     this.scene.add(this.hemi, this.key, this.rim, this.flashLight);
 
     this.mats = this.makeMaterials();
-    this.envTargets = [];
+    // model space -> gun space: u = s*X + ou, v = s*Y + ov, x = s*Z
+    this.FIT = { s: 0.86, ou: 0.0224, ov: -0.0737 };
+    const F = this.FIT; this.M2G = (X, Y, Z) => P(F.s * Z, F.s * Y + F.ov, F.s * X + F.ou);
+    this.rig = { slide() {}, trigger() {}, mag() {} };
 
     // hierarchy: base (pose on screen) -> sway (springs, bob) -> reload -> recoil -> model
     this.sway = new THREE.Group(); this.base = new THREE.Group(); this.reloadG = new THREE.Group(); this.recoilG = new THREE.Group();
     this.scene.add(this.base); this.base.add(this.sway); this.sway.add(this.reloadG); this.reloadG.add(this.recoilG);
-    this.pistol = this.buildPistol(); this.arm = this.buildArm();
+    this.pistol = new THREE.Group(); this.arm = this.buildArm();
+    this.ready = this.loadModel();
     this.recoilG.add(this.pistol, this.arm);
     this.base.rotation.order = 'YXZ'; this.sway.rotation.order = 'YXZ';
 
@@ -127,9 +123,6 @@ export class ViewModel {
   }
 
   makeMaterials() {
-    const stipple = normalMap(256, (x, y) => vnoise(x * 128, y * 128) * 0.8 + vnoise(x * 32, y * 32) * 0.2, 2.2);
-    stipple.repeat.set(7, 7);
-    const brushed = normalMap(256, (x, y) => vnoise(x * 2, y * 200) * 0.12, 1);
     const fabric = normalMap(256, (x, y) => {
       const wx = Math.sin((x + y) * 2 * Math.PI * 48), wy = Math.sin((x - y) * 2 * Math.PI * 48);
       return (wx * wy) * 0.25 + vnoise(x * 64, y * 64) * 0.25;
@@ -141,108 +134,87 @@ export class ViewModel {
     knit.repeat.set(6, 2);
     const env = (m, k) => { m.envMapIntensity = k; return m; };
     return {
-      steel: env(new THREE.MeshPhysicalMaterial({ color: 0x2b2d31, metalness: 0.78, roughness: 0.3, normalMap: brushed, normalScale: new THREE.Vector2(0.3, 0.3), clearcoat: 0.5, clearcoatRoughness: 0.25 }), 1.5),
-      steelDark: env(new THREE.MeshStandardMaterial({ color: 0x151618, metalness: 0.7, roughness: 0.45 }), 1.2),
-      polymer: env(new THREE.MeshStandardMaterial({ color: 0x1d1e21, metalness: 0.0, roughness: 0.5 }), 0.9),
-      grip: env(new THREE.MeshStandardMaterial({ color: 0x1b1c1f, metalness: 0, roughness: 0.78, normalMap: stipple, normalScale: new THREE.Vector2(1, 1) }), 0.8),
-      barrel: env(new THREE.MeshStandardMaterial({ color: 0x9a968e, metalness: 1, roughness: 0.22 }), 1.4),
-      black: new THREE.MeshBasicMaterial({ color: 0x050505 }),
       brass: env(new THREE.MeshStandardMaterial({ color: 0xd8aa52, metalness: 1, roughness: 0.2 }), 1.5),
       glow: new THREE.MeshBasicMaterial({ color: 0xa8ff6e, toneMapped: false }),
-      glove: env(new THREE.MeshStandardMaterial({ color: 0x1c1d20, metalness: 0, roughness: 0.72, normalMap: fabric, normalScale: new THREE.Vector2(0.6, 0.6) }), 0.7),
-      gloveLeather: env(new THREE.MeshStandardMaterial({ color: 0x1a1b1d, metalness: 0.05, roughness: 0.42 }), 1),
+      glove: env(new THREE.MeshStandardMaterial({ color: 0x1f1f21, metalness: 0, roughness: 0.7, normalMap: fabric, normalScale: new THREE.Vector2(0.6, 0.6) }), 0.7),
+      gloveLeather: env(new THREE.MeshStandardMaterial({ color: 0x18181a, metalness: 0.05, roughness: 0.45 }), 1),
       sleeve: env(new THREE.MeshStandardMaterial({ color: 0x707379, metalness: 0, roughness: 0.95, normalMap: folds, normalScale: new THREE.Vector2(0.9, 0.9), side: THREE.DoubleSide }), 0.6),
       sleeveCuff: env(new THREE.MeshStandardMaterial({ color: 0x63666c, metalness: 0, roughness: 0.97, normalMap: knit, normalScale: new THREE.Vector2(1, 1) }), 0.6),
     };
   }
 
-  buildPistol() {
-    const M = this.mats, g = new THREE.Group();
-    // ---- slide (moves back on each shot)
-    const slide = this.slide = new THREE.Group();
-    slide.add(new THREE.Mesh(profile([[-0.002, 0.001], [0.184, 0.001], [0.186, 0.004], [0.186, 0.02], [0.18, 0.0285], [0.004, 0.0295], [-0.002, 0.026]], 0.0245, 0.0032), M.steel));
-    for (const side of [1, -1]) {
-      for (let i = 0; i < 8; i++) slide.add(box(0.0012, 0.017, 0.0016, side * 0.01255, 0.0135, 0.008 + i * 0.0037, M.steelDark));
-      for (let i = 0; i < 5; i++) slide.add(box(0.0012, 0.013, 0.0014, side * 0.01245, 0.0125, 0.151 + i * 0.0036, M.steelDark));
-    }
-    slide.add(box(0.0016, 0.0105, 0.04, 0.0118, 0.022, 0.096, M.black));             // ejection port (right)
-    slide.add(box(0.0128, 0.003, 0.036, 0.001, 0.0288, 0.096, M.barrel));            // barrel hood in the port
-    slide.add(box(0.0185, 0.021, 0.0016, 0, 0.0145, -0.0028, M.polymer, 0.0006));     // rear slide plate
-    slide.add(box(0.0058, 0.0048, 0.0075, 0.0064, 0.0318, 0.006, M.steelDark, 0.0008)); // rear sight posts
-    slide.add(box(0.0058, 0.0048, 0.0075, -0.0064, 0.0318, 0.006, M.steelDark, 0.0008));
-    slide.add(box(0.0034, 0.0048, 0.006, 0, 0.0318, 0.176, M.steelDark, 0.0007));      // front sight
-    for (const [x, u] of [[0, 0.1728], [0.0064, 0.0021], [-0.0064, 0.0021]]) {
-      const d = new THREE.Mesh(new THREE.SphereGeometry(0.00095, 10, 8), M.glow); d.position.copy(P(x, 0.0325, u)); slide.add(d);
-    }
-    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.0058, 0.0058, 0.003, 28), M.barrel); ring.rotation.x = Math.PI / 2; ring.position.copy(P(0, 0.0135, 0.1855)); slide.add(ring);
-    const bore = new THREE.Mesh(new THREE.CylinderGeometry(0.0043, 0.0043, 0.0032, 24), M.black); bore.rotation.x = Math.PI / 2; bore.position.copy(P(0, 0.0135, 0.1862)); slide.add(bore);
-    for (const side of [1, -1]) {
-      const engr = new THREE.Mesh(new THREE.PlaneGeometry(0.046, 0.0055), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45, depthWrite: false, map: canvasTex(512, 64, (c, w, h) => { c.fillStyle = '#d8d8d8'; c.font = '600 42px Manrope, Arial, sans-serif'; c.textBaseline = 'middle'; c.fillText(side > 0 ? 'SNAPSHOT  S-17   9×19' : 'SNAPSHOT  ARMS', 6, h / 2 + 2); }) }));
-      engr.rotation.y = side * Math.PI / 2; engr.position.copy(P(side * 0.01262, 0.0085, side > 0 ? 0.147 : 0.07)); slide.add(engr);
-    }
-    g.add(slide);
-
-    // ---- polymer frame with trigger guard + grip
-    const frame = [[-0.004, 0], [0.176, 0], [0.176, -0.0118], [0.104, -0.0152], [0.1025, -0.028], [0.098, -0.0405], [0.087, -0.0468], [0.062, -0.046], [0.055, -0.048],
-      [0.0405, -0.111], [0.037, -0.117], [-0.012, -0.117], [-0.0155, -0.111], [-0.0045, -0.041], [-0.01, -0.024], [-0.0115, -0.012], [-0.008, -0.004]];
-    const guardHole = [[0.0955, -0.0182], [0.0945, -0.031], [0.0895, -0.0392], [0.0665, -0.0398], [0.061, -0.0255], [0.063, -0.0182]];
-    g.add(new THREE.Mesh(profile(frame, 0.0222, 0.0028, [guardHole]), M.polymer));
-    g.add(new THREE.Mesh(profile([[0.0005, -0.046], [0.0515, -0.0525], [0.0395, -0.107], [-0.0115, -0.107], [-0.0035, -0.046]], 0.0262, 0.0022), M.grip));
-    for (let i = 0; i < 3; i++) g.add(box(0.0232, 0.0028, 0.0035, 0, -0.013, 0.137 + i * 0.011, M.black));
-    g.add(box(0.0016, 0.0035, 0.011, 0.0118, -0.006, 0.086, M.steelDark, 0.0006));     // takedown lever
-    g.add(box(0.0016, 0.0045, 0.019, -0.0118, -0.0035, 0.058, M.steelDark, 0.0007));  // slide stop
-    g.add(box(0.0016, 0.006, 0.005, -0.0116, -0.042, 0.052, M.steelDark, 0.0006));    // mag release
-    const trig = tube([[0, -0.0155, 0.0785], [0, -0.0245, 0.0805], [0, -0.0335, 0.078], [0, -0.0385, 0.0728]], 0.0025, M.polymer);
-    trig.scale.x = 0.8; this.trigger = trig; g.add(trig);
-
-    // ---- magazine (separate so it can drop out on reload)
-    const magAngle = -0.23;
-    const mag = this.mag = new THREE.Group();
-    mag.position.copy(P(0, -0.074, 0.02)); mag.rotation.x = magAngle;
-    mag.add(box(0.0195, 0.095, 0.03, 0, 0, 0, M.steelDark, 0.002));
-    const bullet = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.016, 16), M.brass); bullet.rotation.x = Math.PI / 2; bullet.position.set(0, 0.049, -0.004); mag.add(bullet);
-    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2), M.brass); tip.rotation.x = -Math.PI / 2; tip.position.set(0, 0.049, -0.012); mag.add(tip);
-    const plate = box(0.0255, 0.0075, 0.05, 0, 0, 0, M.polymer, 0.0025); plate.rotation.x = -magAngle; plate.position.set(0, -0.0505, 0.004); mag.add(plate);
-    this.magHome = mag.position.clone(); this.magAxis = new THREE.Vector3(0, Math.cos(magAngle), Math.sin(magAngle)).negate();
-    g.add(mag);
-    g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-    return g;
+  // Real scanned pistol (Poly Haven "Service Pistol", CC0). Model space: +X = muzzle, +Y = up, +Z = right side.
+  // It is mapped into gun space with scale FIT.s and offsets so the hand built below wraps its grip.
+  loadModel() {
+    const FIT = this.FIT;
+    const root = this.pistol;
+    return new Promise((resolve) => {
+      new GLTFLoader().load('models/pistol/service_pistol.gltf', (gltf) => {
+        const keep = ['pistol_a', 'slide_a', 'hammer_a', 'trigger_a', 'magazine_loaded'];
+        const model = new THREE.Group();
+        model.rotation.y = Math.PI / 2; model.scale.setScalar(FIT.s);
+        model.position.copy(P(0, FIT.ov, FIT.ou));
+        for (const name of keep) {
+          const o = gltf.scene.getObjectByName('service_pistol_' + name);
+          if (!o) continue;
+          o.removeFromParent(); model.add(o);
+          o.traverse((m) => {
+            if (!m.isMesh) return;
+            m.castShadow = true; m.receiveShadow = true;
+            const mat = m.material; mat.envMapIntensity = 0.8;
+            if (mat.map) mat.map.anisotropy = 8;
+          });
+        }
+        const part = (n) => model.getObjectByName('service_pistol_' + n);
+        const slide = part('slide_a'), hammer = part('hammer_a'), trig = part('trigger_a'), mag = part('magazine_loaded');
+        mag.position.set(0, 0, 0);
+        const slideX = slide.position.x, magDir = new THREE.Vector3(-0.12, -1, 0).normalize();
+        this.rig = {
+          slide: (sz) => { slide.position.x = slideX - sz * 0.024; hammer.rotation.z = sz * 0.55; },
+          trigger: (t) => { trig.rotation.z = -0.32 * t; },
+          mag: (d, vis) => { mag.position.copy(magDir).multiplyScalar(d / FIT.s); mag.visible = vis; },
+        };
+        root.add(model);
+        this.modelReady = true;
+        resolve(true);
+      }, undefined, (e) => { console.warn('pistol model failed', e); resolve(false); });
+    });
   }
 
   buildArm() {
     const M = this.mats, g = new THREE.Group();
-    const ga = -0.23; // grip angle
-    const uf = (v) => 0.055 + 0.234 * (v + 0.048); // front strap
-    const ub = (v) => -0.0045 + 0.157 * (v + 0.041); // back strap
+    // Grip of the scanned pistol in gun space: top under the hammer at v=-0.035, bottom at v=-0.117,
+    // front strap uf(v), back strap ub(v), trigger guard bottom at v=-0.07, trigger blade at u=0.069.
+    const ga = -0.12; // grip angle
+    const uf = (v) => 0.0346 + 0.215 * (v + 0.117);
+    const ub = (v) => -0.0086 + 0.04 * (v + 0.117);
     const ell = (r, sx, sy, sz, x, v, u, mat = M.glove) => {
       const m = new THREE.Mesh(new THREE.SphereGeometry(r, 24, 18), mat); m.scale.set(sx, sy, sz); m.position.copy(P(x, v, u)); m.rotation.x = ga; return m;
     };
     // back of the hand on the right side of the grip + heel over the back strap
-    g.add(ell(0.03, 0.55, 1.15, 1.05, 0.024, -0.072, 0.016));
-    g.add(ell(0.02, 1.15, 1.9, 1.0, 0.004, -0.074, ub(-0.074) - 0.012));
+    g.add(ell(0.03, 0.42, 1.25, 1.05, 0.0245, -0.081, 0.014));
+    g.add(ell(0.017, 1.05, 1.9, 0.75, 0.003, -0.09, ub(-0.09) - 0.009, M.gloveLeather));
     // thenar (base of the thumb) on the left side
-    g.add(ell(0.022, 0.62, 1.2, 1.0, -0.019, -0.06, 0.008));
-    g.add(ell(0.017, 0.9, 0.9, 0.9, 0.0, -0.035, -0.012)); // web of the hand under the beavertail
-    // thumb: rides high on the left side, pointing forward
-    g.add(tube([[-0.017, -0.034, -0.006], [-0.0205, -0.0235, 0.016], [-0.0215, -0.0185, 0.038], [-0.0205, -0.0175, 0.053]], 0.0088, M.glove));
-    g.add(ell(0.0088, 1, 0.85, 1.3, -0.0205, -0.0175, 0.056, M.gloveLeather));
+    g.add(ell(0.022, 0.55, 1.2, 0.95, -0.0195, -0.067, 0.005));
+    g.add(ell(0.012, 0.9, 0.7, 0.85, 0.002, -0.05, -0.011)); // web of the hand under the hammer
+    // thumb: along the left side of the frame, just under the slide, pointing forward
+    g.add(finger([[-0.017, -0.055, -0.01], [-0.0215, -0.048, 0.012], [-0.0225, -0.0455, 0.032], [-0.0215, -0.0448, 0.049]], 0.0088, 0.0066, M.glove));
     // middle, ring and little fingers wrap the front strap and end on the left side
-    [[-0.0585, 0.0089], [-0.0775, 0.0086], [-0.0955, 0.0077]].forEach(([v, r], i) => {
+    [[-0.079, 0.0086], [-0.0955, 0.0083], [-0.1105, 0.0072]].forEach(([v, r], i) => {
       const f = uf(v);
-      g.add(tube([[0.026, v + 0.003, f - 0.018], [0.024, v + 0.0015, f + 0.0005], [0.013, v, f + 0.0108], [-0.006, v - 0.001, f + 0.0112], [-0.0175, v - 0.002, f + 0.0005 - i * 0.002]], r, M.glove));
-      g.add(ell(r * 1.12, 1, 0.95, 1, 0.0035, v, f + 0.0112, M.gloveLeather));
+      g.add(finger([[0.026, v + 0.003, f - 0.017], [0.0235, v + 0.0015, f + 0.0005], [0.013, v, f + 0.0102], [-0.006, v - 0.001, f + 0.0106], [-0.0168, v - 0.002, f + 0.0005 - i * 0.002]], r, r * 0.8, M.glove));
     });
-    // knuckle line on the right side
-    g.add(tube([[0.027, -0.04, 0.036], [0.029, -0.058, 0.035], [0.0285, -0.078, 0.031], [0.026, -0.097, 0.026]], 0.0105, M.glove));
+    // knuckle ridge on the right side
+    g.add(finger([[0.0265, -0.06, 0.029], [0.0285, -0.075, 0.029], [0.028, -0.092, 0.026], [0.0255, -0.106, 0.022]], 0.0098, 0.0088, M.glove));
     // index finger on the trigger
-    g.add(tube([[0.026, -0.04, 0.034], [0.019, -0.033, 0.058], [0.011, -0.0305, 0.0715], [0.002, -0.0315, 0.0785]], 0.0083, M.glove));
+    g.add(finger([[0.026, -0.0595, 0.029], [0.0205, -0.0585, 0.049], [0.012, -0.0592, 0.0615], [0.0028, -0.0605, 0.0672]], 0.0088, 0.0068, M.glove));
 
     // wrist, knit cuff and hoodie sleeve going off screen
-    const W = P(0.016, -0.108, -0.026);
+    const W = P(0.016, -0.11, -0.022);
     const D = new THREE.Vector3(0.28, -0.52, 0.8).normalize();
     const up = new THREE.Vector3(0, 1, 0);
     const along = (mesh, start, len) => { mesh.quaternion.setFromUnitVectors(up, D.clone().negate()); mesh.position.copy(W).addScaledVector(D, start + len / 2); };
-    const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.028, 0.07, 28), M.glove); along(wrist, -0.015, 0.07); g.add(wrist);
+    const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.027, 0.07, 28), M.gloveLeather); along(wrist, -0.015, 0.07); g.add(wrist);
     const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.033, 0.03, 32, 1, true), M.sleeveCuff); along(cuff, 0.04, 0.03); g.add(cuff);
     const sg = new THREE.CylinderGeometry(0.036, 0.064, 0.5, 40, 20, true);
     const pos = sg.attributes.position;
@@ -280,9 +252,9 @@ export class ViewModel {
       const s = new THREE.Mesh(new THREE.PlaneGeometry(0.12, 0.03), fm(sideTex));
       s.geometry.translate(0.06, 0, 0); s.rotation.set(rot, -Math.PI / 2, 0, 'YXZ'); flash.add(s);
     }
-    flash.position.copy(P(0, 0.0135, 0.192)); flash.visible = false;
+    flash.position.copy(this.M2G(0.186, 0.0626, 0)); flash.visible = false;
     this.recoilG.add(flash);
-    this.muzzleLocal = P(0, 0.0135, 0.2);
+    this.muzzleLocal = this.M2G(0.195, 0.0626, 0);
 
     // smoke puffs and shell casings live in camera space, so they fly free of the gun
     const smokeTex = canvasTex(128, 128, (c, w) => {
@@ -303,7 +275,7 @@ export class ViewModel {
   // ------------------------------------------------------------ public API
   resize() {
     const w = innerWidth, h = innerHeight;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.6));
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     // keep at least ~70° horizontal view so the gun stays the same size in portrait
@@ -332,7 +304,7 @@ export class ViewModel {
   spawnShell() {
     const sh = this.shells.find((x) => x.t > 0.8) || this.shells[0];
     this.recoilG.updateWorldMatrix(true, false);
-    sh.m.position.copy(P(0.012, 0.026, 0.095)).applyMatrix4(this.recoilG.matrixWorld);
+    sh.m.position.copy(this.M2G(0.035, 0.07, 0.012)).applyMatrix4(this.recoilG.matrixWorld);
     sh.v.set(0.45 + Math.random() * 0.2, 0.5 + Math.random() * 0.2, -0.05 + Math.random() * 0.08);
     sh.w.set(Math.random() * 30, Math.random() * 10, 25 + Math.random() * 20);
     sh.m.rotation.set(0, 0, Math.PI / 2); sh.t = 0; sh.m.visible = true;
@@ -354,17 +326,16 @@ export class ViewModel {
 
     // --- lighting follows the camera feed brightness/colour
     const L = this.light;
-    this.hemi.intensity += ((0.45 + L.l * 1.6) - this.hemi.intensity) * Math.min(1, dt * 3);
-    this.key.intensity = 1.1 + L.l * 2.2;
+    this.hemi.intensity += ((0.3 + L.l * 1.0) - this.hemi.intensity) * Math.min(1, dt * 3);
+    this.key.intensity = 0.8 + L.l * 1.5;
     this.hemi.color.setRGB(0.7 + 0.3 * L.r, 0.7 + 0.3 * L.g, 0.7 + 0.3 * L.b);
-    this.renderer.toneMappingExposure = 0.85 + L.l * 0.45;
+    this.renderer.toneMappingExposure = 0.78 + L.l * 0.3;
 
-    // --- play pose (bottom right, slightly turned in)
-    const aspect = cam.aspect;
-    const z = -0.21, halfH = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * -z, halfW = halfH * aspect;
-    const play = this.poseOverride || { x: Math.min(halfW * 0.46, 0.09), y: -halfH * 0.62, z, yaw: 0.42, pitch: 0.08, roll: -0.16 };
+    // --- play pose: low and near the middle, turned in so the muzzle points at the crosshair
+    const z = -0.275, halfH = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * -z;
+    const play = this.poseOverride || { x: 0.034, y: -halfH * 0.5, z, yaw: 0.42, pitch: 0.06, roll: -0.09 };
     // --- menu showcase pose (side view, slowly turning)
-    const mz = -0.42, mH = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * -mz, mW = mH * aspect;
+    const mz = -0.42, mH = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * -mz, mW = mH * cam.aspect;
     const menu = { x: this.showcaseNdc.x * mW, y: this.showcaseNdc.y * mH + 0.045, z: mz, yaw: -Math.PI / 2 + 0.35 + Math.sin(this.t * 0.5) * 0.35, pitch: 0.12 + Math.sin(this.t * 0.37) * 0.05, roll: 0.05 };
     const lerp = (a, b) => a + (b - a) * mb;
     this.base.position.set(lerp(play.x, menu.x), lerp(play.y, menu.y), lerp(play.z, menu.z));
@@ -372,7 +343,7 @@ export class ViewModel {
     this.key.target.position.copy(this.base.position);
     this.key.position.copy(this.base.position).add(new THREE.Vector3(-0.35, 0.7, 0.45));
     // in the menu the pistol turns around its own middle
-    this.recoilG.position.set(0, 0.05 * mb, 0.09 * mb);
+    this.recoilG.position.set(0, 0.062 * mb, 0.075 * mb);
     this.arm.visible = mb < 0.5;
 
     // --- sway from phone rotation (the gun lags behind the camera)
@@ -401,13 +372,13 @@ export class ViewModel {
     else if (this.slideT < 0.09) sz = this.slideLocked ? 1 : 1 - easeInOut((this.slideT - 0.025) / 0.065);
     else sz = this.slideLocked ? 1 : 0;
     if (this.reloadP >= 0 && this.wasEmpty) { const p = this.reloadP; sz = p < 0.7 ? 1 : p < 0.75 ? 1 - easeIn(seg(p, 0.7, 0.75)) : 0; }
-    this.slide.position.z = sz * 0.028;
+    this.rig.slide(sz);
     this.trigPull = Math.max(0, (this.trigPull || 0) - dt * 9);
-    this.trigger.position.z = this.trigPull * 0.004;
+    this.rig.trigger(this.trigPull);
 
     // --- reload choreography
     this.reloadG.rotation.set(0, 0, 0); this.reloadG.position.set(0, 0, 0);
-    this.mag.position.copy(this.magHome); this.mag.visible = true;
+    let magD = 0, magVis = true;
     if (this.reloadP >= 0) {
       const p = this.reloadP += dt / this.reloadDur;
       if (p >= 1) { this.reloadP = -1; this.slideLocked = false; }
@@ -418,12 +389,13 @@ export class ViewModel {
         let d = 0;
         if (p < 0.15) d = 0;
         else if (p < 0.38) d = easeIn(seg(p, 0.15, 0.38)) * 0.22;           // old mag falls out
-        else if (p < 0.42) { d = 0.22; this.mag.visible = false; }
+        else if (p < 0.42) { d = 0.22; magVis = false; }
         else if (p < 0.6) d = (1 - easeOut(seg(p, 0.42, 0.6))) * 0.11;     // new mag slides in
-        this.mag.position.copy(this.magHome).addScaledVector(this.magAxis, d);
+        magD = d;
         if (p > 0.6 && p < 0.62) this.sp.kp.v -= 1;
       }
     }
+    this.rig.mag(magD, magVis);
 
     // --- muzzle flash
     this.flashT += dt;

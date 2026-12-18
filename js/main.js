@@ -1,4 +1,4 @@
-import { sfx, unlockAudio } from './audio.js';
+import { sfx, unlockAudio, preloadAudio, setMuted } from './audio.js';
 import { Net } from './net.js';
 import { ViewModel } from './gun.js';
 import { Motion } from './motion.js';
@@ -29,6 +29,8 @@ const T = RU ? {
   noShots: 'Пока ни одного килшота', soloDone: 'Тренировка окончена', soloSub: (k, d) => `Фрагов: ${k} · урон: ${d}`,
   matchSub: (k, d) => `Счёт ${k} : ${d}`, invite: 'Позвать друга', copied: 'Ссылка скопирована',
   joinPh: 'КОД', enterCode: 'Введи код из 4 символов', shareText: 'Я снял тебя в SNAPSHOT 🎯',
+  optSound: 'Звук', optVibe: 'Вибрация', optLefty: 'Левша',
+  iosHint: 'Совет: для полного экрана нажми «Поделиться» → «На экран „Домой“» и запускай игру с иконки.',
 } : {
   tagline: 'Laser tag through your phone camera. Aim at a friend, pull the trigger: AI counts the hit.',
   create: 'Create match', join: 'Join', solo: 'Training (solo)', roomCode: 'Room code',
@@ -45,6 +47,8 @@ const T = RU ? {
   noShots: 'No killshots yet', soloDone: 'Training over', soloSub: (k, d) => `Kills: ${k} · damage: ${d}`,
   matchSub: (k, d) => `Score ${k} : ${d}`, invite: 'Invite a friend', copied: 'Link copied',
   joinPh: 'CODE', enterCode: 'Enter the 4-character code', shareText: 'Got you in SNAPSHOT 🎯',
+  optSound: 'Sound', optVibe: 'Vibration', optLefty: 'Left-handed',
+  iosHint: 'Tip: for full screen tap Share → Add to Home Screen and start the game from the icon.',
 };
 if (RU) document.documentElement.lang = 'ru';
 document.querySelectorAll('[data-i18n]').forEach((el) => { const v = T[el.dataset.i18n]; if (typeof v === 'string') el.textContent = v; });
@@ -64,6 +68,23 @@ function show(...ids) {
 }
 $('joinCode').placeholder = T.joinPh;
 $('ammoTicks').innerHTML = Array.from({ length: MAG }, () => '<i></i>').join('');
+
+// ------------------------------------------------------------------ settings
+const OPTS = Object.assign({ sound: true, vibe: true, lefty: false }, (() => { try { return JSON.parse(localStorage.getItem('snap-opts')) || {}; } catch (_) { return {}; } })());
+function applyOpts() {
+  setMuted(!OPTS.sound);
+  document.body.classList.toggle('lefty', !!OPTS.lefty);
+  document.querySelectorAll('.opt').forEach((b) => b.classList.toggle('on', !!OPTS[b.dataset.opt]));
+  try { localStorage.setItem('snap-opts', JSON.stringify(OPTS)); } catch (_) {}
+}
+document.querySelectorAll('.opt').forEach((b) => b.addEventListener('click', () => {
+  OPTS[b.dataset.opt] = !OPTS[b.dataset.opt]; applyOpts();
+  if (b.dataset.opt === 'sound' && OPTS.sound) { unlockAudio(); sfx.beep(true); }
+  if (b.dataset.opt === 'vibe' && OPTS.vibe) vibe(30);
+}));
+const IOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const STANDALONE = navigator.standalone || matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches;
+if (IOS && !STANDALONE) { $('iosHint').textContent = T.iosHint; $('iosHint').hidden = false; }
 
 // ------------------------------------------------------------------ state
 const S = {
@@ -203,6 +224,11 @@ function resize() {
   vm && vm.resize(); placeShowcase();
 }
 addEventListener('resize', resize); resize();
+const settle = () => { resize(); setTimeout(resize, 120); setTimeout(resize, 400); };
+addEventListener('orientationchange', settle);
+screen.orientation && screen.orientation.addEventListener && screen.orientation.addEventListener('change', settle);
+// stop holding the trigger if the phone is turned to portrait mid-fight
+matchMedia('(orientation: portrait)').addEventListener?.('change', (e) => { if (e.matches) { S.firing = false; ['fireL', 'fireR'].forEach((id) => $(id).classList.remove('down')); } });
 
 let lastT = performance.now();
 function frame(now) {
@@ -263,6 +289,7 @@ function tryFire() {
   const cr = $('cross'); cr.classList.add('kick'); later(() => cr.classList.remove('kick'), 110);
   const hit = hitTest(W / 2, H / 2);
   if (hit) onHit(hit.zone);
+  if (S.mode !== 'solo' && net) net.send({ t: 'shot', hit: !!hit, near: !hit && nearMiss() });
   if (S.ammo === 0) later(startReload, 350);
 }
 function startReload() {
@@ -272,6 +299,14 @@ function startReload() {
   later(() => { S.reloading = false; S.ammo = MAG; renderAmmo(); $('ammoBox').classList.remove('rl'); }, RELOAD_MS);
 }
 
+// a shot that missed but went close to the player on screen: the victim hears it whiz past
+function nearMiss() {
+  const lim = Math.min(W, H) * 0.22;
+  return targets.some((t) => {
+    const c = t.torso ? { x: (t.torso[0].x + t.torso[2].x) / 2, y: (t.torso[0].y + t.torso[2].y) / 2 } : t.head;
+    return c && dist(c, { x: W / 2, y: H / 2 }) < lim;
+  });
+}
 function onHit(zone) {
   const dmg = DMG[zone];
   S.dmgDealt += dmg;
@@ -305,7 +340,7 @@ function takeHit(m) {
   if (S.hp <= 0) die(m.zone);
 }
 function die(zone) {
-  S.deaths++; S.phase = 'dead'; S.firing = false; $('hud').classList.add('dead'); renderScore(); sfx.die();
+  S.deaths++; S.phase = 'dead'; S.firing = false; $('hud').classList.add('dead'); renderScore(); sfx.die(); sfx.heartbeat(0);
   net.send({ t: 'dead', zone });
   if (S.deaths >= KILLS_TO_WIN) { later(() => endMatch(), 1200); centerMsg(T.eliminated); return; }
   let n = Math.round(RESPAWN_MS / 1000);
@@ -360,6 +395,7 @@ function renderHp() {
   $('hpFill').style.background = p > 0.3 ? '#fff' : '#ff4433';
   $('hpNum').textContent = S.hp;
   $('lowhp').classList.toggle('on', S.hp > 0 && p <= 0.3);
+  sfx.heartbeat(S.hp > 0 && p <= 0.3 && S.phase !== 'menu' ? 1 - p / 0.3 + 0.2 : 0);
 }
 function renderAmmo() {
   $('ammo').textContent = S.ammo; $('ammoMax').textContent = MAG;
@@ -384,7 +420,7 @@ function toast(txt, ms = 2200) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), ms);
   if (S.phase === 'menu') $('loadState').textContent = txt;
 }
-function vibe(p) { try { navigator.vibrate && navigator.vibrate(p); } catch (_) {} }
+function vibe(p) { if (!OPTS.vibe) return; try { navigator.vibrate && navigator.vibrate(p); } catch (_) {} }
 
 // ------------------------------------------------------------------ match flow
 function resetMatch() {
@@ -414,7 +450,7 @@ async function countdown() {
 }
 function endMatch(msg) {
   if (S.phase === 'over') return;
-  clearTimers(); S.phase = 'over'; S.firing = false; centerMsg('');
+  clearTimers(); S.phase = 'over'; S.firing = false; centerMsg(''); sfx.heartbeat(0);
   let title, sub;
   if (S.mode === 'solo') { title = T.soloDone; sub = T.soloSub(S.kills, S.dmgDealt); sfx.win(); }
   else { const won = S.kills > S.deaths; title = msg || (won ? T.youWin : T.youLose); sub = T.matchSub(S.kills, S.deaths); won ? sfx.win() : sfx.lose(); }
@@ -432,7 +468,7 @@ let current = null;
 function openPhoto(k) { current = k; $('photoImg').src = k.url; $('btnSave').href = k.url; show('hud', 'photo'); }
 
 function toMenu(msg) {
-  clearTimers(); S.phase = 'menu'; S.mode = null; S.firing = false;
+  clearTimers(); S.phase = 'menu'; S.mode = null; S.firing = false; sfx.heartbeat(0);
   if (net) { net.send({ t: 'bye' }); net.destroy(); net = null; }
   show('menu'); setLoad();
   if (msg) toast(msg, 3500);
@@ -452,6 +488,7 @@ function makeNet() {
       switch (m.t) {
         case 'start': case 'rematch': countdown(); break;
         case 'hit': takeHit(m); break;
+        case 'shot': if (S.phase === 'play' || S.phase === 'dead') sfx.remoteShot(!!m.near); break;
         case 'hp': S.enemyHp = Math.max(0, Math.min(MAX_HP, +m.hp || 0)); renderEnemy(); break;
         case 'dead':
           S.kills++; S.enemyHp = 0; renderEnemy(); renderScore();
@@ -543,9 +580,11 @@ $('btnShare').onclick = async () => {
 const qp = new URLSearchParams(location.search).get('room');
 if (qp && /^[A-Za-z0-9]{4}$/.test(qp)) $('joinCode').value = qp.toUpperCase();
 
+applyOpts();
 show('menu');
 renderHp(); renderAmmo(); renderScore();
 loadAI();
+preloadAudio();
 
 // test hook for automated checks
 window.__snap = { S, get targets() { return targets; }, hitTest, get aiState() { return det.state; }, vm, motion };
